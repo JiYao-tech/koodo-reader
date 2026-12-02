@@ -6,12 +6,12 @@ import {
   ConfigService,
   KookitConfig,
   SyncUtil,
+  CollectionUtil,
 } from "../assets/lib/kookit-extra-browser.min";
 import Book from "../models/Book";
 import BookUtil from "./file/bookUtil";
 import * as Kookit from "../assets/lib/kookit.min";
 import DatabaseService from "./storage/databaseService";
-import packageJson from "../../package.json";
 import toast from "react-hot-toast";
 import i18n from "../i18n";
 import {
@@ -35,6 +35,8 @@ import {
   ocrTesseractLangList,
 } from "../constants/dropdownList";
 import TokenService from "./storage/tokenService";
+import { getBuiltinPluginDefinition } from "./plugins/catalog";
+import DOMPurify, { type Config } from "dompurify";
 declare var window: any;
 export const supportedFormats = [
   ".epub",
@@ -43,18 +45,30 @@ export const supportedFormats = [
   ".mobi",
   ".azw3",
   ".azw",
+  ".kdz",
   ".htm",
   ".html",
   ".xml",
   ".xhtml",
   ".mhtml",
   ".docx",
+  ".doc",
+  ".rtf",
   ".md",
   ".fb2",
+  ".chm",
   ".cbz",
   ".cbt",
   ".cbr",
   ".cb7",
+  ".pptx",
+  ".ppt",
+  ".xps",
+  ".oxps",
+  ".djvu",
+  ".djv",
+  ".ofd",
+  ".caj",
 ];
 export interface HighlightValue {
   styleType: string;
@@ -66,7 +80,13 @@ export const calculateFileMD5 = (file: File): Promise<string> => {
       // Use the file path to compute md5 via streaming, avoid loading the
       // whole file into memory with FileReader.
       const filePath = (file as any).path;
-      if (filePath && window.electronAPI?.crypto?.fileMd5) {
+      // Only use disk-path fast path when the file actually exists on disk
+      // (file.path may also carry a virtual/cloud path).
+      if (
+        filePath &&
+        window.electronAPI?.crypto?.fileMd5 &&
+        window.electronAPI.fs.existsSync(filePath)
+      ) {
         window.electronAPI.crypto
           .fileMd5(filePath)
           .then(resolve)
@@ -183,11 +203,7 @@ export const confirmBrowserExtensionAsync = async (): Promise<boolean> => {
     "Install extension"
   );
   if (!result) {
-    const lang = ConfigService.getReaderConfig("lang");
-    openExternalUrl(
-      getWebsiteUrl() +
-        (lang?.startsWith("zh") ? "/zh/use-extension" : "/en/use-extension")
-    );
+    openExternalUrl(getWebsiteUrl() + getWebsiteLang() + "/use-extension");
     return false;
   }
   return true;
@@ -372,6 +388,14 @@ export const vexPasswordInputAsync = (
   });
 };
 
+export const REPORT_REASONS = [
+  "Inaccurate or misleading information",
+  "Inappropriate or offensive content",
+  "Irrelevant or off-topic response",
+  "Privacy concern",
+  "Other",
+];
+
 export const vexSelectAsync = (
   message: string,
   options: { value: string; label: string }[]
@@ -492,7 +516,9 @@ export function throttle<T extends (...args: any[]) => void>(
 export const scrollContents = (chapterTitle: string, chapterHref: string) => {
   let contentBody = document.getElementsByClassName("navigation-body")[0];
   if (!contentBody) return;
-  let contentList = contentBody.getElementsByClassName("book-content-name");
+  let contentList = contentBody.getElementsByClassName(
+    "book-content-title-label"
+  );
   let targetContent = Array.from(contentList).filter((item) => {
     item.setAttribute("style", "");
     let dataHref = (item as any).getAttribute("data-href");
@@ -503,12 +529,18 @@ export const scrollContents = (chapterTitle: string, chapterHref: string) => {
     }
   });
   if (targetContent.length > 0) {
+    const target = targetContent[0] as HTMLElement;
+    const targetTop =
+      target.getBoundingClientRect().top -
+      contentBody.getBoundingClientRect().top +
+      contentBody.scrollTop;
+    // 让目标章节落在可视区域 35% 处，即居中偏上
     contentBody.scrollTo({
       left: 0,
-      top: (targetContent[0] as any).offsetTop,
+      top: Math.max(0, targetTop - contentBody.clientHeight * 0.35),
       behavior: "smooth",
     });
-    targetContent[0].setAttribute("style", "color:red; font-weight: bold");
+    target.setAttribute("style", "color:red; font-weight: bold");
   }
 };
 export const handleFullScreen = () => {
@@ -546,15 +578,6 @@ export const handleExitFullScreen = () => {
       exitFS.call(doc);
     }
   }
-};
-export const getQueryParams = (url: string) => {
-  const urlObj = new URL(url);
-  const params = new URLSearchParams(urlObj.search);
-  const queryParams = {};
-  for (let pair of params.entries()) {
-    queryParams[pair[0]] = pair[1];
-  }
-  return queryParams;
 };
 export const getStorageLocation = () => {
   if (isElectron) {
@@ -598,31 +621,127 @@ export const openExternalUrl = (
 export const openInBrowser = (url: string) => {
   isElectron ? window.electronAPI.shell.openExternal(url) : window.open(url);
 };
+const escapeExternalLinkText = (text: string) =>
+  text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+let isConfirmingExternalUrl = false;
+export const confirmOpenExternalUrl = async (url: string) => {
+  if (isConfirmingExternalUrl) {
+    return;
+  }
+  isConfirmingExternalUrl = true;
+  try {
+    const confirmed = await vexComfirmAsync(
+      i18n.t("Do you want to open this link in browser") +
+        "<br><span style='word-break:break-all'>" +
+        escapeExternalLinkText(url) +
+        "</span>"
+    );
+    if (confirmed) {
+      openExternalUrl(url);
+    }
+  } finally {
+    isConfirmingExternalUrl = false;
+  }
+};
+export const initExternalLinkGuard = () => {
+  const handleExternalLinkClick = (event: MouseEvent) => {
+    if (event.type === "auxclick" && event.button !== 1) {
+      return;
+    }
+    const anchor = (event.target as Element | null)?.closest?.("a[href]");
+    if (!anchor) {
+      return;
+    }
+    const href = anchor.getAttribute("href")?.trim();
+    if (!href || href.startsWith("#")) {
+      return;
+    }
+    let targetUrl: URL;
+    try {
+      targetUrl = new URL(href, window.location.href);
+    } catch (_) {
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    if (!/^(https?|mailto):$/i.test(targetUrl.protocol)) {
+      return;
+    }
+    void confirmOpenExternalUrl(targetUrl.href);
+  };
+  document.addEventListener("click", handleExternalLinkClick, true);
+  document.addEventListener("auxclick", handleExternalLinkClick, true);
+};
+
+/**
+ * Sanitize untrusted rich text that is rendered inside the application document.
+ *
+ * DOMPurify does not sanitize CSS: <style> elements and style attributes
+ * survive by default and would apply to the whole app (hide or overlay the
+ * UI, trigger url() requests). Strip both, keep semantic formatting.
+ *
+ * Do not use this for HTML written into an isolated book file or iframe,
+ * where book styles must be preserved.
+ */
+export const sanitizeUnsafeHtml = (html: string, config?: Config): string =>
+  DOMPurify.sanitize(html, {
+    ...config,
+    FORBID_TAGS: ["style", ...(config?.FORBID_TAGS ?? [])],
+    FORBID_ATTR: ["style", ...(config?.FORBID_ATTR ?? [])],
+  });
+
 export const getPageWidth = (
   readerMode: string,
   scale: string,
   margin: number,
   isNavLocked: boolean,
-  isSettingLocked: boolean
+  isSettingLocked: boolean,
+  isFitPage: boolean = false
 ) => {
-  if (Math.abs(parseFloat(scale)) > 1.4) {
-    scale = "1.3";
-  }
+  // 页间距与 kookit 渲染引擎的 getSectionGap 保持一致：
+  // 未设置时取 min(60, 宽度/12)，只能取偶数
+  const getPageGapValue = (width: number) => {
+    const saved = parseInt(ConfigService.getReaderConfig("pageGap") || "");
+    let value = isNaN(saved) ? Math.min(60, Math.floor(width / 12)) : saved;
+    value = value % 2 === 0 ? value : value - 1;
+    return Math.max(value, 0);
+  };
   const findValidMultiple = (limit: number) => {
-    let multiple = limit - (limit % 12);
+    let multiple = limit - (limit % 2);
 
     while (multiple >= 0) {
-      if (((multiple - multiple / 12) / 2) % 2 === 0) {
+      const gap = getPageGapValue(multiple);
+      if (multiple - gap >= 4 && ((multiple - gap) / 2) % 2 === 0) {
         return multiple;
       }
-      multiple -= 12;
+      multiple -= 2;
     }
 
     return limit;
   };
+  if (isFitPage && (readerMode === "scroll" || readerMode === "single")) {
+    // 固定左右侧边栏时，页面只在剩余可用区域内铺满，避免被侧边栏遮挡
+    const panelWidth = 300;
+    let pageWidth =
+      document.body.clientWidth -
+      106 -
+      (isNavLocked ? panelWidth : 0) -
+      (isSettingLocked ? panelWidth : 0);
+    let pageOffset = 50 + (isNavLocked ? panelWidth : 0) + "px";
+    return {
+      pageOffset,
+      pageWidth: pageWidth + "px",
+    };
+  }
+
+  //缩放过高时按窗口宽度封顶
   if (
-    document.body.clientWidth * Math.abs(parseFloat(scale)) -
-      document.body.clientWidth * 0.4 >
+    document.body.clientWidth * 0.6 * Math.abs(parseFloat(scale)) >
     document.body.clientWidth
   ) {
     let pageWidth = document.body.clientWidth - 106;
@@ -636,11 +755,21 @@ export const getPageWidth = (
   let pageOffset = "";
   let pageWidth = 0;
   if (readerMode === "scroll" || readerMode === "single") {
+    //页面宽度以 scale=1 的默认宽度为基准等比例缩放，
+    //使预设百分比与实际显示宽度成正比，避免低百分比时出现过窄页面
+    //窄窗口下的单页（含双页自动切换场景）以与双页一致的可用全宽为基准，减小两侧空白
+    const isNarrowSinglePage =
+      readerMode === "single" &&
+      document.body.clientWidth < AUTO_SINGLE_PAGE_MAX_WIDTH;
+    const lockedPanelWidth =
+      (isNavLocked ? 300 : 0) + (isSettingLocked ? 300 : 0);
+    let baseWidth = isNarrowSinglePage
+      ? document.body.clientWidth - 2 * margin - 80 - lockedPanelWidth
+      : document.body.clientWidth * 0.6;
+    //窄窗口的基准宽度已扣除固定侧边栏，缩放后不再重复扣减
     let preWidth =
-      document.body.clientWidth * Math.abs(parseFloat(scale)) -
-      document.body.clientWidth * 0.4 -
-      (isNavLocked ? 300 : 0) -
-      (isSettingLocked ? 300 : 0);
+      baseWidth * Math.abs(parseFloat(scale)) -
+      (isNarrowSinglePage ? 0 : lockedPanelWidth);
     let width = findValidMultiple(preWidth);
     pageOffset = `calc(50vw + ${isNavLocked ? 150 : 0}px - ${
       isSettingLocked ? 150 : 0
@@ -687,17 +816,10 @@ export function removeSearchParams() {
   const url = new URL(window.location.href.split("?")[0]);
   window.history.replaceState({}, document.title, url.toString());
 }
-export const getChatLocale = () => {
-  if (navigator.language.startsWith("zh")) {
-    return "zh_CN";
-  } else {
-    return "en";
-  }
-};
 export const preCacheAllBooks = async (bookList: Book[]) => {
   for (let index = 0; index < bookList.length; index++) {
     const selectedBook = bookList[index];
-    if (selectedBook.format === "PDF") {
+    if (selectedBook.format === "PDF" || isFixedLayoutBook(selectedBook)) {
       continue;
     }
     if (
@@ -736,6 +858,7 @@ export const preCacheAllBooks = async (bookList: Book[]) => {
         isScannedPDF:
           selectedBook.description.indexOf("scanned") > -1 ? "yes" : "no",
         isKeepPDFBackground: "no",
+        pageGap: ConfigService.getReaderConfig("pageGap"),
       },
       Kookit
     );
@@ -830,6 +953,23 @@ export const generateSyncRecord = async () => {
       }
     }
   }
+  let collectionItems: string[] = Object.keys(
+    ConfigService.getAllObjectConfig("bookCollection")
+  );
+  for (let index = 0; index < collectionItems.length; index++) {
+    ConfigService.setSyncRecord(
+      {
+        type: "config",
+        catergory: "objectConfig",
+        name: "bookCollection",
+        key: collectionItems[index],
+      },
+      {
+        operation: "update",
+        time: Date.now(),
+      }
+    );
+  }
 };
 export const handleContextMenu = (id: string, isInput: boolean = false) => {
   if (!isElectron) return;
@@ -899,8 +1039,21 @@ export const getDefaultTransTarget = (langList) => {
   );
   return langMap[langTarget || "English"];
 };
-export const WEBSITE_URL = "https://koodoreader.com";
-export const CN_WEBSITE_URL = "https://koodoreader.cn";
+export const WEBSITE_URL = "https://koodoreader.com/";
+export const CN_WEBSITE_URL = "https://koodoreader.cn/";
+export const WEB_APP_URL = "https://web.koodoreader.com/";
+export const CN_WEB_APP_URL = "https://web.koodoreader.cn/";
+export const WEBSITE_LANGS = [
+  "zh",
+  "en",
+  "ja",
+  "ko",
+  "fr",
+  "de",
+  "es",
+  "pt",
+  "ru",
+];
 export const getServerRegion = () => {
   let isUseCN = false;
   if (ConfigService.getItem("serverRegion")) {
@@ -919,6 +1072,13 @@ export const getServerRegion = () => {
 export const getWebsiteUrl = () => {
   return getServerRegion() === "china" ? CN_WEBSITE_URL : WEBSITE_URL;
 };
+export const getWebAppUrl = () => {
+  return getServerRegion() === "china" ? CN_WEB_APP_URL : WEB_APP_URL;
+};
+export const getWebsiteLang = () => {
+  const lang = ConfigService.getReaderConfig("lang") || "en";
+  return WEBSITE_LANGS.find((code) => lang.startsWith(code)) || "en";
+};
 export const formatTimestamp = (timestamp) => {
   if (!timestamp) return "";
 
@@ -926,11 +1086,18 @@ export const formatTimestamp = (timestamp) => {
   // return date.toLocaleDateString() + " " + date.toLocaleTimeString();
   return date.toLocaleDateString();
 };
+export const formatDateToDay = (value?: string): string => {
+  if (!value) return "";
+  const match = String(value).match(/^(\d{4})[-/.](\d{1,2})[-/.](\d{1,2})/);
+  if (!match) return String(value);
+  return `${match[1]}-${match[2].padStart(2, "0")}-${match[3].padStart(2, "0")}`;
+};
 export const checkMissingBook = async () => {
   if (!isElectron) return;
   var fs = window.electronAPI.fs;
   var path = window.electronAPI.path;
   let bookList = (await BookUtil.getBookList()) as Book[];
+  let failedBooks: string[] = [];
   for (let index = 0; index < bookList.length; index++) {
     const book = bookList[index];
     let fileName = book.key + "." + book.format.toLowerCase();
@@ -945,32 +1112,29 @@ export const checkMissingBook = async () => {
       });
     }
     if (book.path && fs.existsSync(book.path)) {
-      fs.copyFileSync(book.path, expectedPath);
-    }
-  }
-};
-export const deleteBrokenCovers = () => {
-  try {
-    if (!isElectron) return;
-    var fs = window.electronAPI.fs;
-    var path = window.electronAPI.path;
-    const storageLocation = getStorageLocation();
-    if (!storageLocation) return;
-    const dirPath = path.join(storageLocation, "cover");
-    const files = fs.readdirSync(dirPath);
-    for (const file of files) {
-      const filePath = path.join(dirPath, file);
       try {
-        const stat = fs.statSync(filePath);
-        if (stat.size === 0) {
-          fs.unlinkSync(filePath);
-        }
-      } catch (e) {
-        console.error("Failed to check/delete file:", filePath, e);
+        fs.copyFileSync(book.path, expectedPath);
+      } catch (error) {
+        // a single book copy failure should not interrupt the whole sync
+        console.error(
+          "Failed to restore book from original path:",
+          book.name,
+          error
+        );
+        failedBooks.push(book.name);
       }
     }
-  } catch (error) {
-    console.error("Error while deleting broken books and covers:", error);
+  }
+  if (failedBooks.length > 0) {
+    toast.error(
+      i18n.t(
+        "Failed to restore books from their original path, sync will continue"
+      ) +
+        ": " +
+        failedBooks.slice(0, 3).join(", ") +
+        (failedBooks.length > 3 ? "..." : ""),
+      { duration: 6000 }
+    );
   }
 };
 export const checkBrokenDatabase = async () => {
@@ -1190,7 +1354,7 @@ export const showDownloadProgress = (
   return timer;
 };
 export const showTaskProgress = async (
-  handleSyncStateChange: (isSync: boolean) => void
+  _handleSyncStateChange: (isSync: boolean) => void
 ) => {
   let config = {};
   let timer: any;
@@ -1566,10 +1730,15 @@ export const splitSentences = (text: string, maxLength?: number) => {
     if (sentence.length <= resolvedMaxLength) return [sentence];
 
     // Try splitting by common punctuation marks (Chinese and Western)
-    const parts = sentence
-      .split(/(?<=[,，;；:：、…])/)
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
+    // Avoid lookbehind (?<=) which is unsupported on low-version iOS Safari
+    const rawParts = sentence.split(/([,，;；:：、…])/);
+    const parts = [] as string[];
+    for (let i = 0; i < rawParts.length; i += 2) {
+      const merged = (rawParts[i] + (rawParts[i + 1] ?? "")).trim();
+      if (merged.length > 0) {
+        parts.push(merged);
+      }
+    }
 
     if (parts.length > 1) {
       // Greedily merge parts to minimize the number of resulting chunks
@@ -1639,12 +1808,10 @@ export const findLastMatchIndex = (a: string[], b: string[]) => {
 
   for (let i = 0; i < b.length; i++) {
     // 从当前 aIndex 开始在 a 中查找 b[i]
-    let found = false;
     for (let j = aIndex; j < a.length; j++) {
       if (a[j].trim() === b[i].trim()) {
         lastMatchIndex = j;
         aIndex = j + 1;
-        found = true;
         break;
       }
     }
@@ -1710,6 +1877,10 @@ export const prepareThirdConfig = async (service: string, config: any) => {
     // Get access token
     let refreshToken = config.refresh_token;
     let res = await refreshThirdToken(service, refreshToken);
+    //网络问题不移除数据源
+    if (res && res.code === 503) {
+      return {};
+    }
     if (!res.data || !res.data.access_token) {
       toast.error(
         i18n.t(
@@ -1911,6 +2082,10 @@ export const BRUSH_COLORS = [
 ];
 
 export const BRUSH_WIDTHS = [2, 4, 8, 14];
+export const ERASER_WIDTH_MIN = 6;
+export const ERASER_WIDTH_MAX = 60;
+export const ERASER_WIDTH_STEP = 2;
+export const ERASER_WIDTH_DEFAULT = 24;
 export const HIGHLIGHTER_COLORS = [
   "#FFE54C",
   "#6FFB6B",
@@ -1923,6 +2098,7 @@ export const HIGHLIGHTER_COLORS = [
 ];
 export const HIGHLIGHTER_WIDTHS = [4, 8, 14, 20];
 export const SHAPE_TYPES = ["rect", "circle", "ellipse", "line", "arrow"];
+export const ANNOTATION_LINE_STYLES = ["solid", "dashed", "dotted"];
 export const TEXT_SIZE_MIN = 12;
 export const TEXT_SIZE_MAX = 72;
 export const TEXT_SIZE_STEP = 1;
@@ -1950,6 +2126,31 @@ export const getDefaultOcrEngine = (currentBook: any) => {
   }
 };
 export const getOcrLangList = (engine: string) => {
+  const pluginDefinition = getBuiltinPluginDefinition(engine);
+  if (pluginDefinition?.type === "ocr") {
+    const langList = pluginDefinition.langList;
+    if (Array.isArray(langList)) {
+      if (langList.length <= 1) {
+        return [];
+      }
+      return langList.map((item) => ({
+        label: item.nativeLang || item.lang,
+        value: item.code,
+        lang: item.code,
+      }));
+    }
+    if (
+      Object.keys(langList).length <= 1 &&
+      !pluginDefinition.defaultConfig.language
+    ) {
+      return [];
+    }
+    return Object.entries(langList).map(([value, label]) => ({
+      label: String(label),
+      value,
+      lang: value,
+    }));
+  }
   let list: any[];
   if (engine === "tesseract") {
     list = ocrTesseractLangList;
@@ -1980,6 +2181,22 @@ export const getOcrLangList = (engine: string) => {
   return list;
 };
 export const getDefaultOcrLang = (engine: string, currentBook: any) => {
+  const pluginDefinition = getBuiltinPluginDefinition(engine);
+  if (pluginDefinition?.type === "ocr") {
+    const pluginLangList = getOcrLangList(engine);
+    if (pluginLangList.length === 0) {
+      return "";
+    }
+    const lang = ConfigService.getReaderConfig(
+      currentBook.description.indexOf("scanned") > -1
+        ? "scannedOcrLang"
+        : "textOcrLang"
+    );
+    if (lang && pluginLangList.some((item) => item.value === lang)) {
+      return lang;
+    }
+    return "";
+  }
   const lang = ConfigService.getReaderConfig(
     currentBook.description.indexOf("scanned") > -1
       ? "scannedOcrLang"
@@ -2002,7 +2219,7 @@ export const getDefaultOcrLang = (engine: string, currentBook: any) => {
 };
 export const CONTEXT_MENU_WIDTH = 200;
 export const CONTEXT_MENU_ITEM_HEIGHT = 33;
-export const CONTEXT_MENU_PADDING = 10;
+export const CONTEXT_MENU_PADDING = 5;
 export const CONTEXT_MENU_MARGIN = 8;
 export const SUBMENU_GAP = 195; // 子菜单相对主菜单的水平偏移（约等于主菜单宽度）
 
@@ -2036,6 +2253,28 @@ export function clampMenuPosition(
     Math.min(top, vw.height - menuHeight - CONTEXT_MENU_MARGIN)
   );
   return { left: clampedLeft, top: clampedTop };
+}
+
+// 定位子菜单：默认与触发项顶部对齐并向下展开；下方空间不足时向上展开，
+// 让子菜单底部与触发项底部对齐，避免两者之间留下空隙，
+// 否则鼠标从触发项移入子菜单时会先离开菜单区域导致菜单被关闭。
+export function getSubmenuPosition(
+  left: number,
+  triggerTop: number,
+  triggerHeight: number,
+  menuWidth: number,
+  menuHeight: number,
+  viewport?: Viewport
+): { left: number; top: number } {
+  const vh = (viewport || {
+    width: window.innerWidth,
+    height: window.innerHeight,
+  }).height;
+  const top =
+    triggerTop + menuHeight + CONTEXT_MENU_MARGIN > vh
+      ? triggerTop + triggerHeight - menuHeight
+      : triggerTop;
+  return clampMenuPosition(left, top, menuWidth, menuHeight, viewport);
 }
 
 // 子菜单(宽 subWidth)从 anchorLeft 处向右(先叠 SUBMENU_GAP)展开是否会超右缘。
@@ -2144,4 +2383,317 @@ export const scanFolderForNewBooks = async (
     }
   }
   return imported;
+};
+
+export const getTarEntries = async (
+  filePath: string
+): Promise<{ entryPath: string; size: number; fileName: string }[]> => {
+  if (!isElectron) {
+    throw new Error("getTarEntries is only supported in Electron");
+  }
+  return await window.electronAPI.invoke("list-tar-file", { filePath });
+};
+export const getZipEntries = async (
+  filePath: string
+): Promise<{ entryPath: string; size: number; fileName: string }[]> => {
+  if (!isElectron) {
+    throw new Error("getZipEntries is only supported in Electron");
+  }
+  return await window.electronAPI.invoke("list-zip-file", { filePath });
+};
+export const clearComicTemp = () => {
+  try {
+    const fs = window.electronAPI.fs;
+    const path = window.electronAPI.path;
+    const base = path.join(path.dirname(getStorageLocation() || ""), "comic");
+    if (fs.existsSync(base)) {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  } catch (e) {
+    console.error("clear comic temp error", e);
+  }
+};
+const readArchiveBuffer = async (
+  channel: string,
+  entryPath: string,
+  filePath: string
+): Promise<ArrayBuffer> => {
+  const extracted: string[] = await window.electronAPI.invoke(channel, {
+    filePath,
+    entries: [entryPath],
+  });
+  const extractedPath =
+    Array.isArray(extracted) && extracted.length > 0 ? extracted[0] : "";
+  if (!extractedPath) {
+    throw new Error("Failed to extract archive entry");
+  }
+  const fs = window.electronAPI.fs;
+  const buf: Buffer = fs.readFileSync(extractedPath);
+  const arrayBuffer = new ArrayBuffer(buf.byteLength);
+  new Uint8Array(arrayBuffer).set(buf);
+  return arrayBuffer;
+};
+export const getTarBuffer = async (
+  entryPath: string,
+  filePath: string
+): Promise<ArrayBuffer> => {
+  if (!isElectron) {
+    throw new Error("getTarBuffer is only supported in Electron");
+  }
+  return readArchiveBuffer("untar-file", entryPath, filePath);
+};
+export const getZipBuffer = async (
+  entryPath: string,
+  filePath: string
+): Promise<ArrayBuffer> => {
+  if (!isElectron) {
+    throw new Error("getZipBuffer is only supported in Electron");
+  }
+  return readArchiveBuffer("unzip-file", entryPath, filePath);
+};
+export const isReadingAidMode = (format: string, bookKey: string) => {
+  let isReadingRawPDF =
+    format === "PDF" &&
+    !ConfigService.getAllListConfig("convertPDFBooks").includes(bookKey);
+  return (
+    (ConfigService.getAllListConfig("paragraphModeBooks").includes(bookKey) ||
+      ConfigService.getAllListConfig("speedReadingBooks").includes(bookKey) ||
+      ConfigService.getAllListConfig("readingRulerBooks").includes(bookKey)) &&
+    !isReadingRawPDF
+  );
+};
+export const getOfficialDictLang = () => {
+  const lang = ConfigService.getReaderConfig("lang");
+  if (lang.startsWith("zh")) {
+    return "chs";
+  } else if (lang.startsWith("ja")) {
+    return "jpn";
+  } else if (lang.startsWith("ko")) {
+    return "kor";
+  } else if (lang.startsWith("fr")) {
+    return "fra";
+  } else if (lang.startsWith("de")) {
+    return "deu";
+  } else if (lang.startsWith("es")) {
+    return "spa";
+  } else if (lang.startsWith("pt")) {
+    return "por";
+  } else {
+    return "eng";
+  }
+};
+// OCR 配置指纹：把引擎/语言等 OCR 配置做到缓存 key 里，
+// 切换 OCR 引擎或语言后旧缓存自动失效，不再命中旧结果
+const sanitizeOcrConfigValue = (value: unknown): string => {
+  const str = String(value ?? "").trim();
+  return str ? str.replace(/[^A-Za-z0-9_-]/g, "-") : "default";
+};
+
+export const getOcrConfigKey = (ocrConfig?: {
+  ocrEngine?: string;
+  ocrLang?: string;
+}): string => {
+  if (ocrConfig && (ocrConfig.ocrEngine || ocrConfig.ocrLang)) {
+    return (
+      sanitizeOcrConfigValue(ocrConfig.ocrEngine) +
+      "_" +
+      sanitizeOcrConfigValue(ocrConfig.ocrLang)
+    );
+  }
+  // 兜底：阅读器按当前 OCR 配置推导指纹
+  return ["scannedOcrEngine", "scannedOcrLang", "textOcrEngine", "textOcrLang"]
+    .map((key) => sanitizeOcrConfigValue(ConfigService.getReaderConfig(key)))
+    .join("_");
+};
+
+export const getOcrCachePath = (
+  bookKey: string,
+  chapterDocIndex: string,
+  ocrConfig?: { ocrEngine?: string; ocrLang?: string }
+): string => {
+  const electron = window.electronAPI;
+  const dirPath = electron.sendSync("user-data", "ping");
+  const ocrDir = electron.path.join(dirPath, "ocr");
+  if (!electron.fs.existsSync(ocrDir)) {
+    electron.fs.mkdirSync(ocrDir, { recursive: true });
+  }
+  return electron.path.join(
+    ocrDir,
+    bookKey + "_" + chapterDocIndex + "_" + getOcrConfigKey(ocrConfig) + ".json"
+  );
+};
+export const clearOcrCache = (bookKey: string) => {
+  if (!isElectron || !window.electronAPI || !window.electronAPI.fs) {
+    return;
+  }
+  try {
+    const electron = window.electronAPI;
+    const dirPath = electron.sendSync("user-data", "ping");
+    const ocrDir = electron.path.join(dirPath, "ocr");
+    if (!electron.fs.existsSync(ocrDir)) {
+      return;
+    }
+    const files = electron.fs.readdirSync(ocrDir);
+    files.forEach((fileName: string) => {
+      if (fileName.startsWith(bookKey + "_")) {
+        electron.fs.unlinkSync(electron.path.join(ocrDir, fileName));
+      }
+    });
+  } catch (error) {
+    console.error("Failed to clear ocr cache:", error);
+  }
+};
+export const isReadingRawPDF = (book: Book) => {
+  return (
+    book.format === "PDF" &&
+    !ConfigService.getAllListConfig("convertPDFBooks").includes(book.key)
+  );
+};
+export const isFixedLayoutComic = (book: Book) => {
+  return (
+    (book.format === "EPUB" ||
+      book.format === "MOBI" ||
+      book.format === "AZW3" ||
+      book.format === "AZW") &&
+    book.layout === "pre-paginated"
+  );
+};
+// “从偶数页开始渲染”目前只支持原始 PDF、漫画（CB 系列）和固定版式 EPUB/MOBI，
+// 其余分页格式（PPTX/XPS/DjVu/OFD）的页数据不在 chapterDocList 里，无法前置空白页
+// 当前书籍尚未加载时（currentBook 为 {}）没有 format，直接视为不支持
+export const isStartFromEvenSupported = (book: Book) => {
+  if (!book || !book.format) {
+    return false;
+  }
+  return (
+    isReadingRawPDF(book) ||
+    book.format.startsWith("CB") ||
+    isFixedLayoutComic(book)
+  );
+};
+// PDF（原始版式）、漫画（CB 系列）、PPTX/PPT、XPS、OXPS、DjVu、OFD 共用多 iframe 分页结构
+export const isPaginatedBook = (book: Book) => {
+  return (
+    isReadingRawPDF(book) ||
+    book.format.startsWith("CB") ||
+    book.format === "PPTX" ||
+    book.format === "PPT" ||
+    book.format === "XPS" ||
+    book.format === "OXPS" ||
+    book.format === "DJVU" ||
+    book.format === "DJV" ||
+    book.format === "OFD" ||
+    isFixedLayoutComic(book)
+  );
+};
+// 双页模式所需的最小窗口宽度，低于该值时未手动设置模式的书籍自动使用单页
+export const AUTO_SINGLE_PAGE_MAX_WIDTH = 900;
+// 返回 null 表示不接管阅读模式：分页格式（PDF/漫画等）、用户手动设置过、自动阅读开启
+// 自动结果只用于运行时，不写回 readerMode 配置，窗口变宽后可以切回双页
+export const getAutoReaderMode = (book: Book): "single" | "double" | null => {
+  if (isPaginatedBook(book)) return null;
+  if (ConfigService.getReaderConfig("readerMode")) return null;
+  if (ConfigService.getAllListConfig("autoReadingBooks").includes(book.key))
+    return null;
+  return document.body.clientWidth < AUTO_SINGLE_PAGE_MAX_WIDTH
+    ? "single"
+    : "double";
+};
+// 阅读器浮层弹窗（笔记/翻译/词典/问 AI）
+export const POPUP_BOX_MODES = ["note", "trans", "dict", "assistant"];
+
+// 弹窗正在展示且未固定到右侧时，ESC 应优先关闭弹窗而不是退出阅读
+export const isUndockedPopupBoxOpen = (
+  viewArea: { isOpenMenu: boolean; menuMode: string },
+  reader: { isDockedRight: boolean }
+) => {
+  return (
+    !reader.isDockedRight &&
+    viewArea.isOpenMenu &&
+    POPUP_BOX_MODES.includes(viewArea.menuMode)
+  );
+};
+// PPTX/PPT/XPS/OXPS/DjVu/OFD 复用漫画结构渲染，暂不支持笔记和高亮
+export const isFixedLayoutBook = (book: Book) => {
+  return (
+    book.format === "PPTX" ||
+    book.format === "PPT" ||
+    book.format === "XPS" ||
+    book.format === "OXPS" ||
+    book.format === "DJVU" ||
+    book.format === "DJV" ||
+    book.format === "OFD" ||
+    isFixedLayoutComic(book)
+  );
+};
+export const getOcrCache = (
+  bookKey: string,
+  chapterDocIndex: string,
+  ocrConfig: { ocrEngine?: string; ocrLang?: string }
+) => {
+  if (!isElectron || !window.electronAPI || !window.electronAPI.fs) {
+    return null;
+  }
+  let cache = null;
+  if (isElectron && window.electronAPI && window.electronAPI.fs) {
+    try {
+      const cachePath = getOcrCachePath(bookKey, chapterDocIndex, ocrConfig);
+      const fs = window.electronAPI.fs;
+      if (fs.existsSync(cachePath)) {
+        cache = JSON.parse(fs.readFileSync(cachePath, "utf-8")) || {};
+      }
+    } catch (error) {
+      console.error("Failed to load ocr cache:", error);
+    }
+  }
+  return cache;
+};
+
+export const isRateLimitedResult = (text: string): boolean => {
+  if (!text) {
+    return false;
+  }
+  return (
+    text.includes("You have reached the daily limit") ||
+    text.includes("您已达到今日使用上限")
+  );
+};
+
+export const saveOcrCache = (
+  bookKey: string,
+  chapterDocIndex: string,
+  cache: { src?: string; text?: string },
+  ocrConfig: { ocrEngine: string; ocrLang?: string }
+) => {
+  if (!isElectron || !window.electronAPI || !window.electronAPI.fs) {
+    return;
+  }
+  if (isRateLimitedResult((cache && (cache.text || cache.src)) || "")) {
+    return;
+  }
+  try {
+    const cachePath = getOcrCachePath(bookKey, chapterDocIndex, ocrConfig);
+    window.electronAPI.fs.writeFileSync(
+      cachePath,
+      JSON.stringify(cache),
+      "utf-8"
+    );
+  } catch (error) {
+    console.error("Failed to save ocr cache:", error);
+  }
+};
+export const removeCollectionToTrash = (collectionKey: string) => {
+  const collectionUtil = new CollectionUtil(ConfigService);
+  const collection = collectionUtil.getCollection(collectionKey);
+  if (collection) {
+    collection.books.forEach((bookKey) => {
+      if (collectionUtil.isCollection(bookKey)) {
+        removeCollectionToTrash(bookKey);
+        return;
+      }
+      ConfigService.setListConfig(bookKey, "deletedBooks");
+      ConfigService.deleteListConfig(bookKey, "favoriteBooks");
+    });
+  }
+  collectionUtil.dissolveCollection(collectionKey);
 };

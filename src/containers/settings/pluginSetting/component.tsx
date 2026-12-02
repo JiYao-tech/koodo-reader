@@ -55,7 +55,8 @@ class SettingDialog extends React.Component<
   handleGetPluginList = () => {
     const installedPluginKeys = this.props.plugins.map((item) => item.key);
     const pluginList = getBuiltinPluginMarket(
-      ConfigService.getReaderConfig("lang") || navigator.language
+      ConfigService.getReaderConfig("lang") || navigator.language,
+      window.electronAPI?.runtime?.platform
     ).filter((item) => {
       if (!installedPluginKeys.includes(item.plugin.identifier)) {
         if (!isElectron && item.plugin.type === "voice") {
