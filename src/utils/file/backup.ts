@@ -19,16 +19,16 @@ import i18n from "../../i18n";
 
 declare var window: any;
 
-export const backup = async (service: string): Promise<Boolean> => {
+export type BackupResult = "success" | "failed" | "cancel";
+
+export const backup = async (service: string): Promise<BackupResult> => {
   await checkMissingBook();
   let fileName = "data.zip";
   if (service === "local") {
-    let year = new Date().getFullYear(),
-      month = new Date().getMonth() + 1,
-      day = new Date().getDate();
-    fileName = `${year}-${month <= 9 ? "0" + month : month}-${
-      day <= 9 ? "0" + day : day
-    }.zip`;
+    let now = new Date();
+    fileName = `KoodoReader-Backup-${now.getFullYear()}-${
+      now.getMonth() + 1
+    }-${now.getDate()}-${Date.now()}.zip`;
   }
   if (isElectron) {
     const ipcRenderer = window.electronAPI;
@@ -36,8 +36,7 @@ export const backup = async (service: string): Promise<Boolean> => {
     if (service === "local") {
       const backupPath = await ipcRenderer.invoke("select-path");
       if (!backupPath) {
-        toast.error(i18n.t("Please select a backup path"));
-        return false;
+        return "cancel";
       }
       targetPath = backupPath;
     } else {
@@ -59,10 +58,10 @@ export const backup = async (service: string): Promise<Boolean> => {
       }
     );
     if (!backupResult) {
-      return false;
+      return "failed";
     }
     if (service === "local") {
-      return true;
+      return "success";
     } else {
       // 打包完成后还需要上传云端，切换提示避免一直停在 “Backup... (100%)”
       toast.loading(i18n.t("Uploading, please wait"), {
@@ -70,30 +69,28 @@ export const backup = async (service: string): Promise<Boolean> => {
       });
       let tokenConfig = await getCloudConfig(service);
 
-      return await ipcRenderer.invoke("cloud-upload", {
+      return (await ipcRenderer.invoke("cloud-upload", {
         ...tokenConfig,
         fileName: "data.zip",
         service: service,
         type: "backup",
         storagePath: getStorageLocation(),
-      });
+      }))
+        ? "success"
+        : "failed";
     }
   } else {
     let blob: Blob | boolean = await backupFromStorage();
     if (!blob) {
-      return false;
+      return "failed";
     }
     if (service === "local") {
       saveAs(blob as Blob, fileName);
-      return true;
+      return "success";
     } else {
       let syncUtil = await SyncService.getSyncUtil();
       let result = await syncUtil.uploadFile(fileName, "backup", blob as Blob);
-      if (result) {
-        return true;
-      } else {
-        return false;
-      }
+      return result ? "success" : "failed";
     }
   }
 };
@@ -125,7 +122,10 @@ export const generateSnapshot = async () => {
       }
     }
     const configStr = JSON.stringify(await ConfigUtil.dumpConfig("config"));
-    entries.push({ name: "config/config.json", data: new TextEncoder().encode(configStr) });
+    entries.push({
+      name: "config/config.json",
+      data: new TextEncoder().encode(configStr),
+    });
     if (!fs.existsSync(snapshotPath))
       fs.mkdirSync(snapshotPath, { recursive: true });
     const zip = new JSZip();
@@ -295,21 +295,6 @@ export const backupToConfigJson = async () => {
     "utf-8"
   );
 };
-export const backupToSyncJson = async () => {
-  let syncStr = JSON.stringify(await ConfigUtil.dumpConfig("sync"));
-  const fs = window.electronAPI.fs;
-  const path = window.electronAPI.path;
-  const dataPath = getStorageLocation() || "";
-  if (!fs.existsSync(path.join(dataPath, "config"))) {
-    fs.mkdirSync(path.join(dataPath, "config"), { recursive: true });
-  }
-  fs.writeFileSync(
-    path.join(dataPath, "config", "sync.json"),
-    syncStr,
-    "utf-8"
-  );
-};
-
 export const zipBook = (zip: any) => {
   return new Promise<boolean>(async (resolve) => {
     let books = await DatabaseService.getAllRecords("books");

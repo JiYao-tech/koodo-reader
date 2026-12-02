@@ -15,6 +15,48 @@ import { LocalFileManager } from "./localFile";
 import CoverUtil from "./coverUtil";
 declare var window: any;
 
+const VALID_BOOK_FORMATS = new Set([
+  "epub",
+  "pdf",
+  "mobi",
+  "azw3",
+  "azw",
+  "txt",
+  "fb2",
+  "chm",
+  "cbr",
+  "cbz",
+  "cbt",
+  "cb7",
+  "pptx",
+  "ppt",
+  "xps",
+  "oxps",
+  "djvu",
+  "djv",
+  "ofd",
+  "md",
+  "docx",
+  "doc",
+  "rtf",
+  "html",
+  "xhtml",
+  "htm",
+  "xml",
+  "mhtml",
+]);
+
+const isValidBookKey = (key: string) =>
+  typeof key === "string" &&
+  key.length > 0 &&
+  key.length <= 255 &&
+  !/[\\/:*?"<>|\x00-\x1f]/.test(key) &&
+  !key.includes("..") &&
+  key !== "." &&
+  key !== "..";
+
+const VALID_COVER_EXTS = new Set(["jpg", "jpeg", "png", "webp", "gif", "bmp"]);
+
 const mergeRecords = (localRecords: any[], backupRecords: any[]): any[] => {
   const recordMap = new Map(localRecords.map((r) => [r.key, r]));
   for (const record of backupRecords) {
@@ -40,7 +82,9 @@ let oldConfigArr = [
   "pdfjs.history.json",
   "recordLocation.json",
 ];
-export const restoreFromBrowser = async (): Promise<Boolean> => {
+export const restoreFromBrowser = async (): Promise<
+  "success" | "failed" | "cancel"
+> => {
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";
@@ -48,7 +92,7 @@ export const restoreFromBrowser = async (): Promise<Boolean> => {
     input.onchange = async (e: any) => {
       const file: File = e.target.files[0];
       if (!file) {
-        resolve(false);
+        resolve("cancel");
         return;
       }
       toast.loading(i18n.t("Restoring..."), {
@@ -60,7 +104,7 @@ export const restoreFromBrowser = async (): Promise<Boolean> => {
         const zip = await JSZip.loadAsync(fileBuffer);
         const isNewBackup = zip.file("config/config.json") !== null;
         if (!isNewBackup) {
-          resolve(false);
+          resolve("failed");
           return;
         }
         let failed = false;
@@ -91,7 +135,13 @@ export const restoreFromBrowser = async (): Promise<Boolean> => {
                 break;
               }
               const config = JSON.parse(text);
-              for (const key in config) ConfigService.setItem(key, config[key]);
+              for (const key in config) {
+                if (typeof config[key] !== "string") {
+                  console.warn("Skipping non-string config value:", key);
+                  continue;
+                }
+                ConfigService.setItem(key, config[key]);
+              }
             } else if (entryName === "sync.json") {
               const text = await zip.file(fileName)!.async("string");
               if (!text) {
@@ -117,7 +167,7 @@ export const restoreFromBrowser = async (): Promise<Boolean> => {
           }
         }
         if (failed) {
-          resolve(false);
+          resolve("failed");
           return;
         }
         const isUseLocal = ConfigService.getItem("isUseLocal") === "yes";
@@ -159,6 +209,9 @@ export const restoreFromBrowser = async (): Promise<Boolean> => {
                 await LocalFileManager.saveFile(entryName, buf, "cover");
               } else {
                 const ext = entryName.split(".").reverse()[0];
+                if (!VALID_COVER_EXTS.has(ext.toLowerCase())) {
+                  throw new Error("Invalid cover format");
+                }
                 const base64Str = CommonTool.arrayBufferToBase64(buf);
                 const base64 = `data:image/${ext};base64,${base64Str}`;
                 await CoverUtil.saveCover(entryName, base64);
@@ -169,26 +222,30 @@ export const restoreFromBrowser = async (): Promise<Boolean> => {
             }
           })
         );
-        resolve(!failed);
+        resolve(failed ? "failed" : "success");
       } catch (error) {
         console.error("restoreFromBrowser error:", error);
-        resolve(false);
+        resolve("failed");
       }
     };
     input.click();
   });
 };
 
-export const restore = async (service: string): Promise<Boolean> => {
+export const restore = async (
+  service: string
+): Promise<"success" | "failed" | "cancel"> => {
   if (service === "local" && !isElectron) {
     let restoreRes = await restoreFromBrowser();
-    await generateSyncRecord();
+    if (restoreRes !== "cancel") {
+      await generateSyncRecord();
+    }
     return restoreRes;
   }
   const ipcRenderer = window.electronAPI;
   if (service === "local") {
     let filePath = await ipcRenderer.invoke("select-zip-file", "ping");
-    if (!filePath) return false;
+    if (!filePath) return "cancel";
     toast.loading(i18n.t("Restoring..."), {
       id: "backup",
     });
@@ -196,7 +253,7 @@ export const restore = async (service: string): Promise<Boolean> => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     let restoreRes = await restoreFromfilePath(filePath);
     await generateSyncRecord();
-    return restoreRes;
+    return restoreRes ? "success" : "failed";
   } else {
     toast.loading(i18n.t("Restoring..."), {
       id: "backup",
@@ -211,7 +268,7 @@ export const restore = async (service: string): Promise<Boolean> => {
     });
     if (!result) {
       console.error("no backup file");
-      return false;
+      return "failed";
     }
     const path = window.electronAPI.path;
     let filePath = path.join(getStorageLocation(), "backup", "data.zip");
@@ -220,7 +277,7 @@ export const restore = async (service: string): Promise<Boolean> => {
     await new Promise((resolve) => setTimeout(resolve, 100));
     let restoreRes = await restoreFromfilePath(filePath);
     await generateSyncRecord();
-    return restoreRes;
+    return restoreRes ? "success" : "failed";
   }
 };
 export const restoreFromSnapshot = async (fileName: string) => {
@@ -300,12 +357,6 @@ export const restoreFromfilePath = async (filePath: string) => {
   } finally {
     ipcRenderer.removeListener("restore-progress", progressListener);
   }
-  console.info(
-    "restoreFromfilePath result:",
-    result,
-    !result || result.ok !== true,
-    result && result.isNewBackup === false
-  );
 
   if (!result || result.ok !== true) {
     if (result && result.isNewBackup === false) {
@@ -345,7 +396,13 @@ export const restoreFromfilePath = async (filePath: string) => {
           break;
         }
         const config = JSON.parse(text);
-        for (const key in config) ConfigService.setItem(key, config[key]);
+        for (const key in config) {
+          if (typeof config[key] !== "string") {
+            console.warn("Skipping non-string config value:", key);
+            continue;
+          }
+          ConfigService.setItem(key, config[key]);
+        }
       } else if (entryName === "sync.json") {
         const text = new TextDecoder().decode(file.buffer);
         if (!text) {
@@ -422,30 +479,44 @@ export const unzipOldConfig = async (zipEntries: any) => {
 };
 export const unzipOldBook = async (zipEntries: any): Promise<boolean> => {
   const value: any = await localforage.getItem("books");
-  if (!value || value.length === 0) {
+  if (!value || !Array.isArray(value) || value.length === 0) {
     return true;
   }
   const fs = window.electronAPI.fs;
   const path = window.electronAPI.path;
   const dataPath = getStorageLocation() || "";
   const bookPath = path.join(dataPath, "book");
-  if (!fs.existsSync(bookPath)) {
-    fs.mkdirSync(bookPath, { recursive: true });
+  const resolvedBase = path.resolve(bookPath);
+  const separator = resolvedBase.includes("\\") ? "\\" : "/";
+  const assertInsideBookDir = (target: string) => {
+    const resolved = path.resolve(resolvedBase, target);
+    const inside =
+      resolved === resolvedBase ||
+      resolved.startsWith(resolvedBase + separator);
+    if (!inside) {
+      throw new Error("Restore destination path is outside the book directory");
+    }
+    return resolved;
+  };
+  if (!fs.existsSync(resolvedBase)) {
+    fs.mkdirSync(resolvedBase, { recursive: true });
   }
   for (let i = 0; i < value.length; i++) {
     const item = value[i];
+    if (!item || typeof item !== "object") continue;
+    const format = String(item.format || "").toLowerCase();
+    if (!isValidBookKey(item.key) || !VALID_BOOK_FORMATS.has(format)) {
+      console.warn("Skipping untrusted book entry:", item.key, item.format);
+      continue;
+    }
     for (let j = 0; j < zipEntries.length; j++) {
       const zipEntry = zipEntries[j];
       if (zipEntry.name === item.key) {
         let buffer = await zipEntry.getData();
-        fs.writeFileSync(
-          path.join(
-            dataPath,
-            "book",
-            item.key + "." + item.format.toLowerCase()
-          ),
-          buffer
+        const destination = assertInsideBookDir(
+          path.join(resolvedBase, item.key + "." + format)
         );
+        fs.writeFileSync(destination, buffer);
         break;
       }
     }

@@ -430,6 +430,10 @@ export const useAppStore = create<AppState>()((set, get) => {
         case 7:
           sortField = "size";
           break;
+        case 8:
+          // manual sort (custom): user-defined order stored in sortedBookList
+          sortField = "manual";
+          break;
       }
       let orderField = "ASC";
       if (bookSortCode.order === 2) {
@@ -545,6 +549,17 @@ export const useAppStore = create<AppState>()((set, get) => {
           allKeys = allKeys.reverse();
         }
         bookList = allKeys.map((key: string) => {
+          return { key };
+        });
+      } else if (sortField === "manual") {
+        // manual sort (custom): keep user-defined order, newly added books appended to the end
+        let allBookKeys = await DatabaseService.getAllRecordKeys("books");
+        let manualKeys = ConfigService.getAllListConfig("sortedBookList") || [];
+        let sortedKeys = [
+          ...manualKeys.filter((key: string) => allBookKeys.includes(key)),
+          ...allBookKeys.filter((key: string) => !manualKeys.includes(key)),
+        ];
+        bookList = sortedKeys.map((key: string) => {
           return { key };
         });
       } else {
