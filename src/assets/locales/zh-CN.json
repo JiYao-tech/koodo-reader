@@ -1225,5 +1225,8 @@
   "HTML": "HTML",
   "Write your note here": "在此撰写笔记",
   "Write in Markdown": "以 Markdown 撰写",
-  "Write in HTML": "以 HTML 撰写"
+  "Write in HTML": "以 HTML 撰写",
+  "Manual order": "手动排序",
+  "Drag to sort books": "拖拽调整书籍顺序（自动保存）",
+  "Reset manual order": "重置手动排序"
 }
