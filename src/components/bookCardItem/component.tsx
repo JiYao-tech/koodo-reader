@@ -4,6 +4,7 @@ import { BookCardProps } from "./interface";
 import ActionDialog from "../dialogs/actionDialog";
 import { withRouter } from "react-router-dom";
 import EmptyCover from "../emptyCover";
+import BookCoverFrame from "../bookCoverFrame";
 import { ConfigService } from "../../assets/lib/kookit-extra-browser.min";
 import { useBookItem } from "../bookItem/useBookItem";
 import { getFileNameWithoutExtension } from "../../utils/common";
@@ -98,7 +99,7 @@ const BookCardItem: React.FC<BookCardProps> = (props) => {
                   boxShadow: "0px 0px 5px rgba(0, 0, 0, 0)",
                 }
               : {
-                  height: `${137 * (props.cardScale ?? parseFloat(ConfigService.getReaderConfig("cardScale") || "1"))}px`,
+                  height: `${150 * (props.cardScale ?? parseFloat(ConfigService.getReaderConfig("cardScale") || "1"))}px`,
                   alignItems: "center",
                   overflow: "hidden",
                 }
@@ -116,7 +117,7 @@ const BookCardItem: React.FC<BookCardProps> = (props) => {
                       ConfigService.getReaderConfig("cardScale") || "1"
                     )),
                 height:
-                  137 *
+                  150 *
                   (props.cardScale ??
                     parseFloat(
                       ConfigService.getReaderConfig("cardScale") || "1"
@@ -133,7 +134,7 @@ const BookCardItem: React.FC<BookCardProps> = (props) => {
                           props.book.name
                         )
                       : props.book.name,
-                  viewMode: "card",
+                  author: props.book.author,
                   scale:
                     1 *
                     (props.cardScale ??
@@ -144,28 +145,37 @@ const BookCardItem: React.FC<BookCardProps> = (props) => {
               />
             </div>
           ) : (
-            <img
-              src={cover}
-              alt=""
-              draggable={false}
-              className="book-item-image"
+            <BookCoverFrame
               style={
                 direction === "horizontal" ||
                 ConfigService.getReaderConfig("isDisableCrop") === "yes"
                   ? { width: "100%" }
-                  : { height: "100%" }
+                  : { alignSelf: "stretch" }
               }
-              onLoad={(res: any) => {
-                if (
-                  res.target.naturalHeight / res.target.naturalWidth >
-                  137 / 105
-                ) {
-                  setDirection("horizontal");
-                } else {
-                  setDirection("vertical");
+            >
+              <img
+                src={cover}
+                alt=""
+                draggable={false}
+                className="book-item-image"
+                style={
+                  direction === "horizontal" ||
+                  ConfigService.getReaderConfig("isDisableCrop") === "yes"
+                    ? { width: "100%" }
+                    : { height: "100%" }
                 }
-              }}
-            ></img>
+                onLoad={(res: any) => {
+                  if (
+                    res.target.naturalHeight / res.target.naturalWidth >
+                    150 / 105
+                  ) {
+                    setDirection("horizontal");
+                  } else {
+                    setDirection("vertical");
+                  }
+                }}
+              ></img>
+            </BookCoverFrame>
           )}
         </div>
         {props.isSelectBook || isHover ? (

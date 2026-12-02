@@ -4,6 +4,7 @@ import { BookItemProps } from "./interface";
 import { Trans } from "react-i18next";
 import { withRouter } from "react-router-dom";
 import EmptyCover from "../emptyCover";
+import BookCoverFrame from "../bookCoverFrame";
 import ActionDialog from "../dialogs/actionDialog";
 import toast from "react-hot-toast";
 import { ConfigService } from "../../assets/lib/kookit-extra-browser.min";
@@ -81,7 +82,7 @@ const BookListItem: React.FC<BookItemProps> = (props) => {
             onClick={() => {
               handleJump();
             }}
-            style={{ height: "65px" }}
+            style={{ width: "45px", height: "65px" }}
             onMouseEnter={() => {
               setIsHover(true);
             }}
@@ -89,7 +90,10 @@ const BookListItem: React.FC<BookItemProps> = (props) => {
               setIsHover(false);
             }}
           >
-            <div className="book-item-image" style={{ height: "65px" }}>
+            <div
+              className="book-item-image"
+              style={{ width: "45px", height: "65px" }}
+            >
               <EmptyCover
                 {...{
                   format: props.book.format,
@@ -100,6 +104,7 @@ const BookListItem: React.FC<BookItemProps> = (props) => {
                           props.book.name
                         )
                       : props.book.name,
+                  author: props.book.author,
                   scale: 0.43,
                 }}
               />
@@ -118,23 +123,25 @@ const BookListItem: React.FC<BookItemProps> = (props) => {
               setIsHover(false);
             }}
           >
-            <img
-              src={cover}
-              alt=""
-              draggable={false}
-              className="book-item-image"
-              style={{ width: "100%" }}
-              onLoad={(res: any) => {
-                if (
-                  res.target.naturalHeight / res.target.naturalWidth >
-                  74 / 47
-                ) {
-                  setDirection("horizontal");
-                } else {
-                  setDirection("vertical");
-                }
-              }}
-            />
+            <BookCoverFrame style={{ width: "100%" }}>
+              <img
+                src={cover}
+                alt=""
+                draggable={false}
+                className="book-item-image"
+                style={{ width: "100%" }}
+                onLoad={(res: any) => {
+                  if (
+                    res.target.naturalHeight / res.target.naturalWidth >
+                    74 / 47
+                  ) {
+                    setDirection("horizontal");
+                  } else {
+                    setDirection("vertical");
+                  }
+                }}
+              />
+            </BookCoverFrame>
           </div>
         )}
         {props.isSelectBook || isHover ? (
