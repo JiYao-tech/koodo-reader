@@ -1,4 +1,5 @@
 import Note from "../../models/Note";
+import { isReadingRawPDF } from "../common";
 import DatabaseService from "../storage/databaseService";
 import {
   ConfigService,
@@ -53,16 +54,13 @@ async function createHighlightRecord(params: DigestParams): Promise<void> {
   );
   let cfi = JSON.stringify(bookLocation);
 
-  if (
-    currentBook.format === "PDF" &&
-    !ConfigService.getAllListConfig("convertPDFBooks").includes(currentBook.key)
-  ) {
+  if (isReadingRawPDF(currentBook)) {
     let pdfLocation = htmlBook.rendition.getPositionByChapter(chapterDocIndex);
     cfi = JSON.stringify(pdfLocation);
   }
 
   let percentage = bookLocation.percentage ? bookLocation.percentage : "0";
-  let docs = getIframeDoc(currentBook.format, currentBook.key);
+  let docs = getIframeDoc(currentBook);
   let text = "";
   for (let i = 0; i < docs.length; i++) {
     let doc = docs[i];

@@ -1,13 +1,16 @@
-import React from "react";
+import { useTranslation } from "react-i18next";
+
 import "./popupOption.css";
 
-import { PopupOptionProps } from "./interface";
 import {
   getEnabledPopupOptionKeys,
   popupOptionMap,
   PopupOptionKey,
 } from "../../../constants/popupList";
-import { ConfigService, HighlightUtil } from "../../../assets/lib/kookit-extra-browser.min";
+import {
+  ConfigService,
+  HighlightUtil,
+} from "../../../assets/lib/kookit-extra-browser.min";
 import toast from "react-hot-toast";
 import {
   getSelection,
@@ -16,231 +19,267 @@ import {
 } from "../../../utils/reader/mouseEvent";
 import copy from "copy-text-to-clipboard";
 import { getIframeDoc } from "../../../utils/reader/docUtil";
-import { openExternalUrl } from "../../../utils/common";
+import {
+  isFixedLayoutBook,
+  isReadingRawPDF,
+  openExternalUrl,
+} from "../../../utils/common";
 import { createHighlight } from "../../../utils/reader/noteUtil";
 import { Tooltip } from "react-tooltip";
+import { useAppStore } from "../../../store/useAppStore";
+
+export interface PopupOptionProps {
+  noteKey: string;
+  rect: DOMRect;
+  cfiRange: string;
+  chapterDocIndex: number;
+  chapter: string;
+}
 
 declare var window: any;
 
-class PopupOption extends React.Component<PopupOptionProps> {
-  highlightUtil: any;
-  constructor(props: PopupOptionProps) {
-    super(props);
-    this.highlightUtil = new HighlightUtil(ConfigService);
-  }
-  handleNote = () => {
-    this.props.handleMenuMode("note");
-    this.props.handleOpenMenu(true);
+const highlightUtil: any = new HighlightUtil(ConfigService);
+
+const PopupOption = (props: PopupOptionProps) => {
+  const currentBook = useAppStore((s) => s.book.currentBook);
+  const highlight = useAppStore((s) => s.reader.highlight);
+  const htmlBook = useAppStore((s) => s.reader.htmlBook);
+  const handleOpenMenu = useAppStore((s) => s.handleOpenMenu);
+  const handleNoteKey = useAppStore((s) => s.handleNoteKey);
+  const handleMenuMode = useAppStore((s) => s.handleMenuMode);
+  const handlePopupOptionDialog = useAppStore((s) => s.handlePopupOptionDialog);
+  const handleSpeechDialog = useAppStore((s) => s.handleSpeechDialog);
+  const handleSpeechStartText = useAppStore((s) => s.handleSpeechStartText);
+  const handleSpeechAutoStart = useAppStore((s) => s.handleSpeechAutoStart);
+  const handleFetchNotes = useAppStore((s) => s.handleFetchNotes);
+  const handleOriginalText = useAppStore((s) => s.handleOriginalText);
+  const handleOriginalSentence = useAppStore((s) => s.handleOriginalSentence);
+  const handleQuoteText = useAppStore((s) => s.handleQuoteText);
+  const { t } = useTranslation();
+  const handleNote = () => {
+    handleMenuMode("note");
+    handleOpenMenu(true);
   };
-  handleCopy = () => {
-    let text = getSelection(this.props.currentBook.format);
+  const handleCopy = () => {
+    let text = getSelection(currentBook);
     if (!text) return;
-    if (
-      this.props.currentBook.format === "PDF" &&
-      !ConfigService.getAllListConfig("convertPDFBooks").includes(
-        this.props.currentBook.key
-      )
-    ) {
+    if (isReadingRawPDF(currentBook)) {
       text = text.split("\n").join(" ").trim();
     }
-    copy(text);
-    this.props.handleOpenMenu(false);
-    let docs = getIframeDoc(this.props.currentBook.format);
+    let copied = false;
+    const docs = getIframeDoc(currentBook);
+    for (let i = 0; i < docs.length && !copied; i++) {
+      const doc = docs[i];
+      if (!doc) continue;
+      const sel = doc.getSelection();
+      if (!sel || sel.rangeCount === 0 || !sel.toString().trim()) continue;
+      copied = doc.execCommand("copy");
+    }
+    if (!copied) {
+      copy(text);
+    }
+    handleOpenMenu(false);
     for (let i = 0; i < docs.length; i++) {
       let doc = docs[i];
       if (!doc) continue;
       doc.getSelection()?.empty();
     }
-    toast.success(this.props.t("Copying successful"));
+    toast.success(t("Copying successful"));
   };
-  handleTrans = () => {
-    this.props.handleMenuMode("trans");
-    this.props.handleOriginalText(getSelection(this.props.currentBook.format));
-    this.props.handleOpenMenu(true);
+  const handleTrans = () => {
+    handleMenuMode("trans");
+    handleOriginalText(getSelection(currentBook));
+    handleOpenMenu(true);
   };
-  handleDict = () => {
-    this.props.handleMenuMode("dict");
-    this.props.handleOriginalText(getSelection(this.props.currentBook.format));
-    this.props.handleOriginalSentence(
-      getSelectionSentence(this.props.currentBook.format)
+  const handleDict = () => {
+    handleMenuMode("dict");
+    handleOriginalText(getSelection(currentBook));
+    handleOriginalSentence(
+      getSelectionSentence(currentBook)
     );
-    this.props.handleOpenMenu(true);
+    handleOpenMenu(true);
   };
-  handleDigest = async () => {
+  const handleDigest = async () => {
     await createHighlight({
-      currentBook: this.props.currentBook,
-      htmlBook: this.props.htmlBook,
-      chapterDocIndex: this.props.chapterDocIndex,
-      chapter: this.props.chapter,
-      color: this.highlightUtil.formatHighlightValue(this.props.highlight),
-      t: this.props.t,
-      onNoteClick: this.handleNoteClick,
+      currentBook: currentBook,
+      htmlBook: htmlBook,
+      chapterDocIndex: props.chapterDocIndex,
+      chapter: props.chapter,
+      color: highlightUtil.formatHighlightValue(highlight),
+      t: t,
+      onNoteClick: handleNoteClick,
       onSuccess: () => {
-        this.props.handleOpenMenu(false);
-        this.props.handleFetchNotes();
-        this.props.handleMenuMode("");
+        handleOpenMenu(false);
+        handleFetchNotes();
+        handleMenuMode("");
       },
     });
   };
 
-  handleNoteClick = (event: Event) => {
-    this.props.handleNoteKey((event.target as any).dataset.key);
-    this.props.handleMenuMode("note");
-    this.props.handleOpenMenu(true);
+  const handleNoteClick = (event: Event) => {
+    handleNoteKey((event.target as any).dataset.key);
+    handleMenuMode("note");
+    handleOpenMenu(true);
   };
-  handleJump = (url: string) => {
+  const handleJump = (url: string) => {
     openExternalUrl(url);
   };
-  handleSearchInternet = () => {
+  const handleSearchInternet = () => {
     switch (ConfigService.getReaderConfig("searchEngine")) {
       case "google":
-        this.handleJump(
+        handleJump(
           "https://www.google.com/search?q=" +
-            getSelection(this.props.currentBook.format)
+            getSelection(currentBook)
         );
         break;
       case "baidu":
-        this.handleJump(
+        handleJump(
           "https://www.baidu.com/s?wd=" +
-            getSelection(this.props.currentBook.format)
+            getSelection(currentBook)
         );
         break;
       case "bing":
-        this.handleJump(
+        handleJump(
           "https://www.bing.com/search?q=" +
-            getSelection(this.props.currentBook.format)
+            getSelection(currentBook)
         );
         break;
       case "duckduckgo":
-        this.handleJump(
+        handleJump(
           "https://duckduckgo.com/?q=" +
-            getSelection(this.props.currentBook.format)
+            getSelection(currentBook)
         );
         break;
       case "yandex":
-        this.handleJump(
+        handleJump(
           "https://yandex.com/search/?text=" +
-            getSelection(this.props.currentBook.format)
+            getSelection(currentBook)
         );
         break;
       case "yahoo":
-        this.handleJump(
+        handleJump(
           "https://search.yahoo.com/search?p=" +
-            getSelection(this.props.currentBook.format)
+            getSelection(currentBook)
         );
         break;
       case "naver":
-        this.handleJump(
+        handleJump(
           "https://search.naver.com/search.naver?where=nexearch&sm=top_hty&fbm=1&ie=utf8&query=" +
-            getSelection(this.props.currentBook.format)
+            getSelection(currentBook)
         );
         break;
       case "baike":
-        this.handleJump(
+        handleJump(
           "https://baike.baidu.com/item/" +
-            getSelection(this.props.currentBook.format)
+            getSelection(currentBook)
         );
         break;
       case "wiki":
-        this.handleJump(
+        handleJump(
           "https://en.wikipedia.org/wiki/" +
-            getSelection(this.props.currentBook.format)
+            getSelection(currentBook)
         );
         break;
       default:
-        this.handleJump(
+        handleJump(
           navigator.language === "zh-CN"
             ? "https://www.baidu.com/s?wd=" +
-                getSelection(this.props.currentBook.format)
+                getSelection(currentBook)
             : "https://www.google.com/search?q=" +
-                getSelection(this.props.currentBook.format)
+                getSelection(currentBook)
         );
         break;
     }
   };
-  handleSearchBook = () => {
-    searchInTheBook("", this.props.currentBook.format, true);
-    this.props.handleOpenMenu(false);
+  const handleSearchBook = () => {
+    searchInTheBook("", currentBook, true);
+    handleOpenMenu(false);
   };
 
-  handleSpeak = () => {
+  const handleSpeak = () => {
     var msg = new SpeechSynthesisUtterance();
-    msg.text = getSelection(this.props.currentBook.format);
+    msg.text = getSelection(currentBook);
     if (window.speechSynthesis && window.speechSynthesis.getVoices) {
       msg.voice = window.speechSynthesis.getVoices()[0];
       window.speechSynthesis.speak(msg);
     }
   };
 
-  handleReadFromHere = () => {
+  const handleReadFromHere = () => {
     const text =
-      getSelectionSentence(this.props.currentBook.format) ||
-      getSelection(this.props.currentBook.format);
+      getSelectionSentence(currentBook) ||
+      getSelection(currentBook);
     if (!text) return;
 
-    this.props.handleSpeechStartText(text);
-    this.props.handleSpeechAutoStart(true);
-    this.props.handleSpeechDialog(true);
-    this.props.handleOpenMenu(false);
+    handleSpeechStartText(text);
+    handleSpeechAutoStart(true);
+    handleSpeechDialog(true);
+    handleOpenMenu(false);
   };
 
-  handleAssistant = () => {
-    const text = getSelection(this.props.currentBook.format);
+  const handleAssistant = () => {
+    const text = getSelection(currentBook);
     if (!text) return;
 
-    this.props.handleQuoteText(text);
-    this.props.handleMenuMode("assistant");
-    this.props.handleOpenMenu(true);
+    handleQuoteText(text);
+    handleMenuMode("assistant");
+    handleOpenMenu(true);
   };
 
-  handleOpenPopupOptionDialog = () => {
-    this.props.handleOpenMenu(false);
-    this.props.handlePopupOptionDialog(true);
+  const handleOpenPopupOptionDialog = () => {
+    handleOpenMenu(false);
+    handlePopupOptionDialog(true);
   };
 
-  handleOptionClick = (optionKey: PopupOptionKey) => {
+  const handleOptionClick = (optionKey: PopupOptionKey) => {
     switch (optionKey) {
       case "note":
-        this.handleNote();
+        handleNote();
         break;
       case "highlight":
-        this.handleDigest();
+        handleDigest();
         break;
       case "translation":
-        this.handleTrans();
+        handleTrans();
         break;
       case "copy":
-        this.handleCopy();
+        handleCopy();
         break;
       case "search-book":
-        this.handleSearchBook();
+        handleSearchBook();
         break;
       case "dict":
-        this.handleDict();
+        handleDict();
         break;
       case "browser":
-        this.handleSearchInternet();
+        handleSearchInternet();
         break;
       case "speaker":
-        this.handleSpeak();
+        handleSpeak();
         break;
       case "speech-start":
-        this.handleReadFromHere();
+        handleReadFromHere();
         break;
       case "assistant":
-        this.handleAssistant();
+        handleAssistant();
         break;
       default:
         break;
     }
   };
 
-  render() {
+  const isFixedLayout = isFixedLayoutBook(currentBook);
     const popupOptionKeys = getEnabledPopupOptionKeys().filter((item) => {
-      return !(
+      if (
         item === "assistant" &&
         ConfigService.getReaderConfig("isDisableAI") === "yes"
-      );
+      ) {
+        return false;
+      }
+      if (isFixedLayout && (item === "note" || item === "highlight")) {
+        return false;
+      }
+      return true;
     });
     return (
       <div className="menu-list">
@@ -252,12 +291,12 @@ class PopupOption extends React.Component<PopupOptionProps> {
               key={item.key}
               className={item.name + "-option"}
               onClick={() => {
-                this.handleOptionClick(item.key);
+                handleOptionClick(item.key);
               }}
             >
               <span
                 data-tooltip-id="option-tooltip"
-                data-tooltip-content={this.props.t(item.title)}
+                data-tooltip-content={t(item.title)}
               >
                 <span
                   className={`icon-${item.icon} ${item.name}-icon`}
@@ -270,12 +309,12 @@ class PopupOption extends React.Component<PopupOptionProps> {
         <div
           className="setting-option"
           onClick={() => {
-            this.handleOpenPopupOptionDialog();
+            handleOpenPopupOptionDialog();
           }}
         >
           <span
             data-tooltip-id="option-tooltip"
-            data-tooltip-content={this.props.t("Customize popup menu")}
+            data-tooltip-content={t("Customize popup menu")}
           >
             <span
               className="icon-setting setting-icon"
@@ -284,8 +323,7 @@ class PopupOption extends React.Component<PopupOptionProps> {
           </span>
         </div>
       </div>
-    );
-  }
-}
+  );
+};
 
 export default PopupOption;
